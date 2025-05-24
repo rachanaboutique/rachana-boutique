@@ -1,10 +1,320 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
 import Slider from "react-slick";
-import ReactPlayer from 'react-player';
 import { X, ShoppingBag, Play, Pause, Volume2, VolumeX } from "lucide-react";
 import FastMovingCard from "./fast-moving-card";
 import "@/styles/watch-and-buy-mobile.css";
+
+// Cloudinary Video Player Component for Mobile
+function VideoPlayer({ videoUrl, isPlaying, isMuted, onProgress, onEnded, onError, className, style, autoplay = false }) {
+  const videoRef = useRef();
+  const playerInstanceRef = useRef();
+  const containerRef = useRef();
+  const [isCloudinaryLoaded, setIsCloudinaryLoaded] = useState(false);
+  const [isPlayerReady, setIsPlayerReady] = useState(false);
+
+  // Extract public ID from Cloudinary URL
+  const extractPublicId = (url) => {
+    if (!url || !url.includes('cloudinary.com')) {
+      return url;
+    }
+
+    try {
+
+      // For URL like: https://res.cloudinary.com/dkqt39aad/video/upload/q_auto/f_auto/v1748080301/cpc8j2kmwsvkexprtoyh.mp4
+      // We need to extract: cpc8j2kmwsvkexprtoyh
+
+      // Find the upload part and get everything after it
+      const uploadIndex = url.indexOf('/upload/');
+      if (uploadIndex === -1) {
+        return url;
+      }
+
+      // Get the part after /upload/
+      const afterUpload = url.substring(uploadIndex + 8); // 8 = length of '/upload/'
+
+      // Split by '/' to get segments
+      const segments = afterUpload.split('/');
+
+      // Find the last segment (which contains the public ID + extension)
+      const lastSegment = segments[segments.length - 1];
+
+      // Remove file extension (.mp4, .mov, etc.)
+      const publicId = lastSegment.replace(/\.[^/.]+$/, '');
+
+      return publicId;
+    } catch (error) {
+      console.error('Error extracting public ID:', error);
+      return url;
+    }
+  };
+
+  // Check if Cloudinary is loaded
+  useEffect(() => {
+    const checkCloudinary = () => {
+      if (window.cloudinary) {
+        setIsCloudinaryLoaded(true);
+        return true;
+      }
+      return false;
+    };
+
+    if (checkCloudinary()) {
+      return;
+    }
+
+    // Poll for Cloudinary to be loaded
+    const interval = setInterval(() => {
+      if (checkCloudinary()) {
+        clearInterval(interval);
+      }
+    }, 100);
+
+    return () => clearInterval(interval);
+  }, []);
+
+  // Initialize Cloudinary player
+  useEffect(() => {
+    if (!isCloudinaryLoaded || playerInstanceRef.current || !videoRef.current) return;
+
+    try {
+
+      // Create a timeout to ensure DOM is ready
+      const initTimeout = setTimeout(() => {
+        if (!videoRef.current) {
+          console.warn('Video element not available for initialization');
+          return;
+        }
+
+        // Ensure video element is properly set up
+        const videoElement = videoRef.current;
+        videoElement.preload = 'metadata';
+        videoElement.playsInline = true;
+        videoElement.muted = true;
+
+        playerInstanceRef.current = window.cloudinary.videoPlayer(videoElement, {
+          cloud_name: 'dkqt39aad',
+          controls: false,
+          autoplay: autoplay,
+          muted: true,
+          loop: false,
+          fluid: true,
+          playsinline: true,
+          preload: 'metadata',
+          transformation: {
+            quality: 'auto',
+            fetch_format: 'auto'
+          }
+        });
+
+        setIsPlayerReady(true);
+
+        // Set up event listeners
+        if (playerInstanceRef.current) {
+          // Use a more robust approach for progress tracking
+          playerInstanceRef.current.on('timeupdate', () => {
+            if (onProgress && playerInstanceRef.current) {
+              try {
+                const player = playerInstanceRef.current;
+                const currentTime = player.currentTime();
+                const duration = player.duration();
+
+                if (duration && duration > 0 && !isNaN(currentTime) && !isNaN(duration)) {
+                  const progress = currentTime / duration;
+                  onProgress({ played: progress });
+                }
+              } catch (err) {
+                console.warn('Error in timeupdate:', err);
+              }
+            }
+          });
+
+          playerInstanceRef.current.on('ended', () => {
+            if (onEnded) onEnded();
+          });
+
+          playerInstanceRef.current.on('error', (error) => {
+            console.error('Cloudinary player error:', error);
+            setIsPlayerReady(false);
+            if (onError) onError(error);
+          });
+
+          playerInstanceRef.current.on('loadstart', () => {
+          });
+
+          playerInstanceRef.current.on('loadeddata', () => {
+          });
+
+          playerInstanceRef.current.on('loadedmetadata', () => {
+            setIsPlayerReady(true);
+          });
+
+          playerInstanceRef.current.on('canplay', () => {
+          });
+
+          playerInstanceRef.current.on('playing', () => {
+          });
+
+          playerInstanceRef.current.on('pause', () => {
+          });
+
+          playerInstanceRef.current.on('ready', () => {
+            setIsPlayerReady(true);
+
+            // Set video source immediately when player is ready
+            if (videoUrl) {
+              try {
+                const publicId = extractPublicId(videoUrl);
+
+                playerInstanceRef.current.source(publicId, {
+                  transformation: {
+                    quality: 'auto',
+                    fetch_format: 'auto'
+                  }
+                });
+
+
+                // If autoplay is enabled, start playing immediately
+                if (autoplay) {
+                  setTimeout(() => {
+                    if (playerInstanceRef.current) {
+                      try {
+                        const playPromise = playerInstanceRef.current.play();
+                        if (playPromise !== undefined) {
+                          playPromise.then(() => {
+                          }).catch(error => {
+                            console.warn('Autoplay failed:', error);
+                          });
+                        }
+                      } catch (playError) {
+                        console.warn('Error starting autoplay:', playError);
+                      }
+                    }
+                  }, 1000); // Increased delay to ensure video is fully loaded
+                }
+              } catch (sourceError) {
+                console.error('Error setting video source on ready:', sourceError);
+              }
+            }
+          });
+        }
+      }, 100);
+
+      return () => clearTimeout(initTimeout);
+    } catch (error) {
+      console.error('Error initializing Cloudinary player:', error);
+      if (onError) onError(error);
+    }
+  }, [isCloudinaryLoaded, videoUrl, onProgress, onEnded, onError, autoplay]);
+
+  // Handle play/pause
+  useEffect(() => {
+    if (playerInstanceRef.current && isPlayerReady) {
+      try {
+        if (isPlaying) {
+          const playPromise = playerInstanceRef.current.play();
+          if (playPromise !== undefined) {
+            playPromise.catch(error => {
+              console.warn('Play failed:', error);
+            });
+          }
+        } else {
+          playerInstanceRef.current.pause();
+        }
+      } catch (error) {
+        console.error('Error controlling playback:', error);
+      }
+    }
+  }, [isPlaying, isPlayerReady]);
+
+  // Handle mute/unmute
+  useEffect(() => {
+    if (playerInstanceRef.current) {
+      try {
+        if (isMuted) {
+          playerInstanceRef.current.mute();
+        } else {
+          playerInstanceRef.current.unmute();
+        }
+      } catch (error) {
+        console.error('Error controlling volume:', error);
+      }
+    }
+  }, [isMuted]);
+
+  // Update video source when videoUrl changes
+  useEffect(() => {
+    if (playerInstanceRef.current && videoUrl) {
+      try {
+        const publicId = extractPublicId(videoUrl);
+
+        playerInstanceRef.current.source(publicId, {
+          transformation: {
+            quality: 'auto',
+            fetch_format: 'auto'
+          }
+        });
+      } catch (error) {
+        console.error('Error setting video source:', error);
+        if (onError) onError(error);
+      }
+    }
+  }, [videoUrl]);
+
+  // Cleanup function
+  useEffect(() => {
+    return () => {
+      if (playerInstanceRef.current) {
+        try {
+
+          // Pause the video first
+          if (typeof playerInstanceRef.current.pause === 'function') {
+            playerInstanceRef.current.pause();
+          }
+
+          // Remove all event listeners
+          if (typeof playerInstanceRef.current.off === 'function') {
+            playerInstanceRef.current.off();
+          }
+
+          // Dispose the player
+          if (typeof playerInstanceRef.current.dispose === 'function') {
+            playerInstanceRef.current.dispose();
+          }
+
+          playerInstanceRef.current = null;
+        } catch (error) {
+          console.error('Error disposing Cloudinary player:', error);
+          // Force cleanup
+          playerInstanceRef.current = null;
+        }
+      }
+    };
+  }, []);
+
+  return (
+    <div ref={containerRef} className={className} style={style}>
+      <video
+        ref={videoRef}
+        style={{ width: '100%', height: '100%' }}
+        playsInline
+        preload="metadata"
+        muted
+        onContextMenu={(e) => e.preventDefault()}
+        suppressHydrationWarning={true}
+        onLoadStart={() => console.log('Video element load started')}
+        onLoadedMetadata={() => console.log('Video element metadata loaded')}
+        onCanPlay={() => console.log('Video element can play')}
+        onError={(e) => console.error('Video element error:', e)}
+      />
+      {!isPlayerReady && (
+        <div className="absolute inset-0 flex items-center justify-center bg-black/20">
+          <div className="text-white text-sm">Loading video...</div>
+        </div>
+      )}
+    </div>
+  );
+}
 
 const WatchAndBuyMobile = ({ products, handleAddtoCart }) => {
   const navigate = useNavigate();
@@ -19,6 +329,28 @@ const WatchAndBuyMobile = ({ products, handleAddtoCart }) => {
   const videoContainerRef = useRef(null);
   const progressBarRef = useRef(null);
   const sliderRef = useRef(null);
+
+  // Function to go to the next video (infinite loop)
+  const goToNextVideo = useCallback(() => {
+    const newIndex = (currentVideoIndex + 1) % products.length;
+    setCurrentVideoIndex(newIndex);
+    setSelectedVideo(products[newIndex]);
+  }, [currentVideoIndex, products]);
+
+  // Function to go to the previous video (infinite loop)
+  const goToPrevVideo = useCallback(() => {
+    const newIndex = currentVideoIndex === 0 ? products.length - 1 : currentVideoIndex - 1;
+    setCurrentVideoIndex(newIndex);
+    setSelectedVideo(products[newIndex]);
+  }, [currentVideoIndex, products]);
+
+  // Handle video end - auto slide to next video with a slight delay
+  const handleVideoEnd = useCallback(() => {
+    // Simple delay before going to next video
+    setTimeout(() => {
+      goToNextVideo();
+    }, 300);
+  }, [goToNextVideo]);
 
   // Check if device is mobile
   useEffect(() => {
@@ -492,27 +824,17 @@ const WatchAndBuyMobile = ({ products, handleAddtoCart }) => {
                               className="react-player-container h-full w-full"
                               onContextMenu={(e) => e.preventDefault()}
                             >
-                              <ReactPlayer
-                                url={productItem.videoUrl || productItem.video}
+                              <VideoPlayer
+                                key={`${productItem._id}-${index}-${showVideoModal}`}
+                                videoUrl={productItem.videoUrl || productItem.video}
                                 className="react-player"
-                                width="100%"
-                                height="100%"
-                                playing={index === currentVideoIndex ? isPlaying : false}
-                                loop
-                                muted={isMuted}
-                                controls={false}
-                                playsinline
+                                style={{ width: "100%", height: "100%" }}
+                                isPlaying={index === currentVideoIndex ? isPlaying : false}
+                                isMuted={isMuted}
+                                autoplay={index === currentVideoIndex && showVideoModal}
                                 onProgress={(state) => index === currentVideoIndex && setVideoProgress(state.played)}
-                                config={{
-                                  file: {
-                                    attributes: {
-                                      controlsList: 'nodownload',
-                                      disablePictureInPicture: true,
-                                      disableRemotePlayback: true,
-                                      onContextMenu: "return false;"
-                                    }
-                                  }
-                                }}
+                                onEnded={index === currentVideoIndex ? handleVideoEnd : undefined}
+                                onError={(e) => console.log("Video error:", e)}
                               />
                             </div>
                           </div>
