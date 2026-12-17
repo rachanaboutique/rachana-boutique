@@ -37,8 +37,6 @@ const shopNewsLetter = require("./routes/shop/newsletter-routes");
 
 mongoose
   .connect(process.env.MONGO_URI, {
-    useNewUrlParser: true,
-    useUnifiedTopology: true,
     maxPoolSize: 5,  // Keep default or lower for free tier (M0)
     minPoolSize: 1,  // Keep some ready connections open to reduce latency
     socketTimeoutMS: 45000, // Close socket after 45s inactivity to free resources
@@ -50,6 +48,15 @@ mongoose
 
 const app = express();
 const PORT = process.env.PORT || 5000;
+const { authMiddleware } = require("./controllers/auth/auth-controller");
+const { requireAdmin, requireOwner } = require("./helpers/security");
+app.disable("x-powered-by");
+if (process.env.VERCEL) app.set("trust proxy", 1);
+const helmet = require("helmet");
+const { rateLimit } = require("express-rate-limit");
+app.use(helmet());
+const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: "draft-7", legacyHeaders: false });
+app.use(["/api/auth/login", "/api/auth/register", "/api/auth/forgot-password", "/api/auth/reset-password"], authLimiter);
 
 
 app.use(
@@ -65,7 +72,7 @@ app.use(
       // Normalize origin by stripping any trailing slash
       const cleanOrigin = origin ? origin.replace(/\/$/, "") : origin;
       // Allow requests with no origin (like mobile apps or curl requests)
-      if (!cleanOrigin || allowedOrigins.indexOf(cleanOrigin) !== -1 || (cleanOrigin && cleanOrigin.endsWith(".vercel.app"))) {
+      if (!cleanOrigin || allowedOrigins.indexOf(cleanOrigin) !== -1) {
         callback(null, true);
       } else {
         callback(new Error('Not allowed by CORS'));
@@ -86,10 +93,12 @@ app.use(
   })
 );
 
-app.options('*', cors());
+
 
 app.use(cookieParser());
-app.use(express.json());
+app.use(express.json({ limit: "256kb" }));
+app.use("/api/admin", authMiddleware, requireAdmin);
+app.use(["/api/shop/cart", "/api/shop/address", "/api/shop/order"], authMiddleware, requireOwner);
 app.use("/api/auth", authRouter);
 app.use("/api/admin/products", adminProductsRouter);
 app.use("/api/admin/banners", adminBannerRouter);

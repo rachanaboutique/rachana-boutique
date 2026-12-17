@@ -4,6 +4,7 @@ const Order = require("../../models/Order");
 const Cart = require("../../models/Cart");
 const Product = require("../../models/Product");
 const User = require("../../models/User");
+const Address = require("../../models/Address");
 const sendEmail = require("../../helpers/send-email");
 
 const razorpay = new Razorpay({
@@ -13,43 +14,39 @@ const razorpay = new Razorpay({
 
 const createOrder = async (req, res) => {
   try {
-    const {
-      userId,
-      email,
-      cartItems,
-      addressInfo,
-      orderStatus,
-      paymentMethod,
-      paymentStatus,
-      totalAmount,
-      orderDate,
-      orderUpdateDate,
-      paymentId,
-      payerId,
-      cartId,
-    } = req.body;
-
-    // Debug: Log the received addressInfo
-    console.log('Received addressInfo:', addressInfo);
-
-    // Validate and sanitize addressInfo
-    const sanitizedAddressInfo = {
-      addressId: String(addressInfo?.addressId || ''),
-      name: String(addressInfo?.name || ''),
-      address: String(addressInfo?.address || ''),
-      state: String(addressInfo?.state || ''),
-      city: String(addressInfo?.city || ''),
-      pincode: String(addressInfo?.pincode || ''),
-      phone: String(addressInfo?.phone || ''),
-      notes: String(addressInfo?.notes || ''),
-    };
-
-    // Debug: Log the sanitized addressInfo
-    console.log('Sanitized addressInfo:', sanitizedAddressInfo);
+    const userId = req.user.id;
+    const { cartItems: requestedItems, addressInfo, cartId } = req.body;
+    if (!Array.isArray(requestedItems) || !requestedItems.length || requestedItems.length > 100)
+      return res.status(400).json({ success: false, message: "Invalid cart" });
+    const address = await Address.findOne({ _id: addressInfo?.addressId, userId }).lean();
+    if (!address) return res.status(400).json({ success: false, message: "Invalid delivery address" });
+    const sanitizedAddressInfo = { addressId: String(address._id), name: address.name, address: address.address, state: address.state, city: address.city, pincode: address.pincode, phone: address.phone, notes: address.notes };
+    const cartItems = [];
+    const quantities = new Map();
+    for (const item of requestedItems) {
+      if (!Number.isSafeInteger(item.quantity) || item.quantity < 1 || item.quantity > 100)
+        return res.status(400).json({ success: false, message: "Invalid quantity" });
+      const product = await Product.findById(item.productId);
+      if (!product) return res.status(400).json({ success: false, message: "Product unavailable" });
+      const color = item.colors?._id ? product.colors.id(item.colors._id) : null;
+      if ((product.colors.length && !color) || (item.colors?._id && !color))
+        return res.status(400).json({ success: false, message: "Invalid product option" });
+      const key = `${product._id}:${color?._id || ""}`;
+      const quantity = (quantities.get(key) || 0) + item.quantity;
+      quantities.set(key, quantity);
+      if (quantity > (color ? color.inventory : product.totalStock))
+        return res.status(400).json({ success: false, message: "Insufficient stock" });
+      const price = product.salePrice > 0 ? product.salePrice : product.price;
+      if (!Number.isFinite(price) || price <= 0) return res.status(400).json({ success: false, message: "Invalid product price" });
+      cartItems.push({ productId: String(product._id), title: product.title, image: product.image?.[0], price, quantity: item.quantity, productCode: product.productCode, colors: color ? { _id: String(color._id), title: color.title, image: color.image } : null });
+    }
+    const amount = cartItems.reduce((sum, item) => sum + Math.round(Number(item.price) * 100) * item.quantity, 0);
+    if (!Number.isSafeInteger(amount) || amount <= 0) return res.status(400).json({ success: false, message: "Invalid total" });
+    const totalAmount = amount / 100;
 
     // Create Razorpay order
     const options = {
-      amount: totalAmount * 100, // Razorpay expects amount in paise
+      amount, // Razorpay expects amount in paise
       currency: "INR",
       receipt: `order_rcptid_${Date.now()}`, // Custom receipt ID
     };
@@ -62,14 +59,12 @@ const createOrder = async (req, res) => {
       cartId,
       cartItems,
       addressInfo: sanitizedAddressInfo,
-      orderStatus: orderStatus || "pending", // Default to pending if not provided
-      paymentMethod,
-      paymentStatus: paymentStatus || "pending", // Default to pending if not provided
+      orderStatus: "pending",
+      paymentMethod: "razorpay",
+      paymentStatus: "pending",
       totalAmount,
-      orderDate,
-      orderUpdateDate,
-      paymentId, // Initially null for Razorpay; updated on capture
-      payerId, // Initially null for Razorpay; updated on capture
+      orderDate: new Date(),
+      orderUpdateDate: new Date(),
       razorpayOrderId: razorpayOrder.id, // Save Razorpay order ID
     });
 
@@ -78,6 +73,8 @@ const createOrder = async (req, res) => {
     res.status(201).json({
       success: true,
       razorpayOrderId: razorpayOrder.id,
+      amount: razorpayOrder.amount,
+      currency: razorpayOrder.currency,
       orderId: newlyCreatedOrder._id,
     });
   } catch (error) {
@@ -92,66 +89,55 @@ const createOrder = async (req, res) => {
 // Capture Razorpay Payment
 const capturePayment = async (req, res) => {
   try {
-    const { paymentId, orderId } = req.body;
-
-    // Verify payment: find the order
-    const order = await Order.findById(orderId);
-    if (!order) {
-      return res.status(404).json({ success: false, message: "Order not found" });
-    }
-
-    // Update payment status and order status
-    order.paymentStatus = "paid";
-    order.orderStatus = "confirmed";
-    order.paymentId = paymentId;
-
-    // Debug: Log order data before sending emails
-    console.log('Order data for email:', {
-      addressInfo: order.addressInfo,
-      user: order.user,
-      orderId: order._id
-    });
-
-    // Helper function to format address with line breaks
-    const formatAddressForEmail = (address) => {
-      if (!address) return 'N/A';
-
-      // If address contains commas, split and format each part on new line
-      if (address.includes(',')) {
-        return address.split(',').map(part => part.trim()).join('<br>');
-      }
-
-      // If no commas, return as is
-      return address;
-    };
-
-    // Reduce the total stock and color inventory for each product in the order
-    for (let item of order.cartItems) {
-      const product = await Product.findById(item.productId);
-
-      // Reduce total stock
-      product.totalStock -= item.quantity;
-
-      // Reduce color inventory if the item has a color
-      if (item.colors && item.colors._id) {
-        const colorIndex = product.colors.findIndex(color =>
-          color._id.toString() === item.colors._id.toString()
-        );
-
-        if (colorIndex !== -1) {
-          product.colors[colorIndex].inventory -= item.quantity;
-          // Ensure inventory doesn't go below 0
-          if (product.colors[colorIndex].inventory < 0) {
-            product.colors[colorIndex].inventory = 0;
+    const { paymentId, orderId, signature, razorpayOrderId } = req.body;
+    if (![paymentId, orderId, signature, razorpayOrderId].every(value => typeof value === "string") || !/^[a-f0-9]{64}$/i.test(signature))
+      return res.status(400).json({ success: false, message: "Invalid payment details" });
+    const orderRecord = await Order.findOne({ _id: orderId, userId: req.user.id, razorpayOrderId });
+    if (!orderRecord) return res.status(404).json({ success: false, message: "Order not found" });
+    const expected = crypto.createHmac("sha256", process.env.RAZORPAY_KEY_SECRET).update(`${razorpayOrderId}|${paymentId}`).digest();
+    if (!crypto.timingSafeEqual(expected, Buffer.from(signature, "hex")))
+      return res.status(400).json({ success: false, message: "Invalid payment signature" });
+    const payment = await razorpay.payments.fetch(paymentId);
+    if (payment.order_id !== razorpayOrderId || payment.amount !== Math.round(orderRecord.totalAmount * 100) || payment.currency !== "INR" || payment.status !== "captured")
+      return res.status(400).json({ success: false, message: "Payment is not captured or does not match the order" });
+    if (orderRecord.paymentStatus === "paid") return res.status(200).json({ success: true, message: "Payment already confirmed" });
+    const session = await Order.startSession();
+    let order;
+    try {
+      await session.withTransaction(async () => {
+        order = await Order.findOne({ _id: orderId, userId: req.user.id }).session(session);
+        if (order.paymentStatus === "paid") return;
+        if (order.paymentStatus !== "pending") throw new Error("ORDER_NOT_PENDING");
+        for (const item of order.cartItems) {
+          const filter = { _id: item.productId };
+          const update = { $inc: { totalStock: -item.quantity } };
+          if (item.colors?._id) {
+            filter.colors = { $elemMatch: { _id: item.colors._id, inventory: { $gte: item.quantity } } };
+            update.$inc["colors.$.inventory"] = -item.quantity;
+          } else {
+            filter.totalStock = { $gte: item.quantity };
           }
+          const result = await Product.updateOne(filter, update, { session });
+          if (result.modifiedCount !== 1) throw new Error("INSUFFICIENT_STOCK");
         }
+        order.paymentStatus = "paid";
+        order.orderStatus = "confirmed";
+        order.paymentId = paymentId;
+        await order.save({ session });
+      });
+    } catch (error) {
+      if (error.message === "INSUFFICIENT_STOCK") {
+        await Order.updateOne({ _id: orderId, userId: req.user.id, paymentStatus: "pending" }, { $set: { paymentStatus: "stock_issue", paymentId } });
+        return res.status(409).json({ success: false, message: "Payment received but stock changed. Please contact support." });
       }
-
-      await product.save();
+      throw error;
+    } finally {
+      await session.endSession();
     }
 
-    await order.save();
-
+    // A concurrent confirmation may have already completed this order.
+    if (order.paymentId !== paymentId) return res.status(409).json({ success: false, message: "Order already paid" });
+    const formatAddressForEmail = (address) => address ? address.split(',').map(part => part.trim()).join('<br>') : 'N/A';
 
     // Prepare immersive email message with detailed order information and an appealing UI.
     const message = `
@@ -396,7 +382,7 @@ const getOrderDetails = async (req, res) => {
   try {
     const { id } = req.params;
 
-    const order = await Order.findById(id);
+    const order = await Order.findOne({ _id: id, userId: req.user.id });
 
     if (!order) {
       return res.status(404).json({

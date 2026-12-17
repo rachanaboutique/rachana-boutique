@@ -4,3 +4,8 @@ history.sqlite*
 .vercel
 
 
+
+# Local credentials
+.env
+.env.*
+!.env.example

@@ -7,7 +7,8 @@ const {
 
 const router = express.Router();
 
-router.post("/add", addProductReview);
+const { authMiddleware } = require("../../controllers/auth/auth-controller");
+router.post("/add", authMiddleware, (req, res, next) => { req.body.userId = req.user.id; req.body.userName = req.user.userName; next(); }, addProductReview);
 router.get("/:productId", getProductReviews);
 
 module.exports = router;

@@ -28,10 +28,10 @@ export const createNewOrder = createAsyncThunk(
 // Capture Payment
 export const capturePayment = createAsyncThunk(
   "/order/capturePayment",
-  async ({ paymentId, payerId, orderId }, { rejectWithValue }) => {
+  async ({ paymentId, signature, razorpayOrderId, orderId }, { rejectWithValue }) => {
     const url = `${import.meta.env.VITE_BACKEND_URL}/shop/order/capture`;
     try {
-      const response = await axios.post(url, { paymentId, payerId, orderId });
+      const response = await axios.post(url, { paymentId, signature, razorpayOrderId, orderId });
       return response.data;
     } catch (error) {
       console.error("Error capturing payment from URL:", url, error);

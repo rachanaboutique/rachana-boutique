@@ -432,6 +432,8 @@ function ShoppingCheckout() {
             dispatch(
               capturePayment({
                 paymentId: response.razorpay_payment_id,
+                signature: response.razorpay_signature,
+                razorpayOrderId: response.razorpay_order_id,
                 orderId: data.payload.orderId,
               })
             ).then((captureResponse) => {

@@ -65,7 +65,8 @@ const fetchAllAddress = async (req, res) => {
 const editAddress = async (req, res) => {
   try {
     const { userId, addressId } = req.params;
-    const formData = req.body;
+    const { name, address: street, state, city, pincode, phone, notes } = req.body;
+    const formData = { name, address: street, state, city, pincode, phone, notes };
 
     if (!userId || !addressId) {
       return res.status(400).json({

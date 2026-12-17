@@ -3,7 +3,7 @@ const User = require("../../models/User");
 // Retrieve all users
 const getAllUsers = async (req, res) => {
   try {
-    const users = await User.find({});
+    const users = await User.find({}).select("-password");
     res.status(200).json({
       success: true,
       data: users,
@@ -35,7 +35,7 @@ const updateUser = async (req, res) => {
     const updatedUser = await User.findByIdAndUpdate(
       id,
       { role },
-      { new: true }
+      { new: true, projection: { password: 0 } }
     );
 
     if (!updatedUser) {

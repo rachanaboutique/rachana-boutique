@@ -8,10 +8,11 @@ const {
 } = require("../../controllers/shop/address-controller");
 
 const router = express.Router();
+const { requireOwner } = require("../../helpers/security");
 
-router.post("/add", addAddress);
-router.get("/get/:userId", fetchAllAddress);
-router.delete("/delete/:userId/:addressId", deleteAddress);
-router.put("/update/:userId/:addressId", editAddress);
+router.post("/add", requireOwner, addAddress);
+router.get("/get/:userId", requireOwner, fetchAllAddress);
+router.delete("/delete/:userId/:addressId", requireOwner, deleteAddress);
+router.put("/update/:userId/:addressId", requireOwner, editAddress);
 
 module.exports = router;

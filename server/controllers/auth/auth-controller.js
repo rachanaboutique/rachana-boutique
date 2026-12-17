@@ -6,10 +6,15 @@ const sendEmail = require("../../helpers/send-email");
 
 
 const CLIENT_SECRET_KEY = process.env.CLIENT_SECRET_KEY;
+const crypto = require("crypto");
+const tokenVersion = user => crypto.createHash("sha256").update(user.password).digest("hex");
+const tokenPayload = (user, purpose) => ({ id: String(user._id), purpose, version: tokenVersion(user) });
 const FRONTEND_URL = process.env.FRONTEND_URL || "http://localhost:3000";
 
 const registerUser = async (req, res) => {
   const { userName, email, password } = req.body;
+  if (typeof userName !== "string" || typeof email !== "string" || typeof password !== "string" || password.length < 8 || password.length > 72 || userName.length > 100 || email.length > 254)
+    return res.status(400).json({ success: false, message: "Invalid registration details" });
 
   try {
     // Check if the user already exists
@@ -49,6 +54,8 @@ const registerUser = async (req, res) => {
 
 const loginUser = async (req, res) => {
   const { email, password } = req.body;
+  if (typeof email !== "string" || typeof password !== "string" || email.length > 254 || password.length > 72)
+    return res.status(400).json({ success: false, message: "Invalid credentials" });
 
   try {
     const checkUser = await User.findOne({ email });
@@ -67,24 +74,8 @@ const loginUser = async (req, res) => {
       });
     }
 
-    // Generate access token (short-lived)
-    const accessToken = jwt.sign(
-      {
-        id: checkUser._id,
-        role: checkUser.role,
-        email: checkUser.email,
-        userName: checkUser.userName,
-      },
-      CLIENT_SECRET_KEY,
-      { expiresIn: "1d" } // Token valid for 15 minutes
-    );
-
-    // Generate refresh token (long-lived)
-    const refreshToken = jwt.sign(
-      { id: checkUser._id },
-      CLIENT_SECRET_KEY,
-      { expiresIn: "7d" } // Token valid for 7 days
-    );
+    const accessToken = jwt.sign(tokenPayload(checkUser, "access"), CLIENT_SECRET_KEY, { expiresIn: "1d" });
+    const refreshToken = jwt.sign(tokenPayload(checkUser, "refresh"), CLIENT_SECRET_KEY, { expiresIn: "7d" });
 
     res.status(200).json({
       success: true,
@@ -117,15 +108,10 @@ const refreshAccessToken = async (req, res) => {
   }
 
   try {
-    // Verify the refresh token
     const decoded = jwt.verify(refreshToken, CLIENT_SECRET_KEY);
-
-    // Generate a new access token
-    const newAccessToken = jwt.sign(
-      { id: decoded.id },
-      CLIENT_SECRET_KEY,
-      { expiresIn: "1d" } // Access token expires in 15 minutes
-    );
+    const user = decoded.purpose === "refresh" && await User.findById(decoded.id);
+    if (!user || decoded.version !== tokenVersion(user)) throw new Error("Invalid token");
+    const newAccessToken = jwt.sign(tokenPayload(user, "access"), CLIENT_SECRET_KEY, { expiresIn: "1d" });
 
     res.status(200).json({
       success: true,
@@ -153,7 +139,9 @@ const authMiddleware = async (req, res, next) => {
 
   try {
     const decoded = jwt.verify(token, CLIENT_SECRET_KEY);
-    req.user = decoded;
+    const user = decoded.purpose === "access" && await User.findById(decoded.id);
+    if (!user || decoded.version !== tokenVersion(user)) throw new Error("Invalid token");
+    req.user = { id: String(user._id), role: user.role, email: user.email, userName: user.userName };
     next();
   } catch (error) {
     console.error("Error verifying token:", error.message);
@@ -174,6 +162,7 @@ const logoutUser = (req, res) => {
 
 const forgotPassword = async (req, res) => {
   const { email } = req.body;
+  if (typeof email !== "string" || email.length > 254) return res.status(400).json({ success: false, message: "Invalid email" });
   try {
     const user = await User.findOne({ email });
 
@@ -185,7 +174,7 @@ const forgotPassword = async (req, res) => {
       });
     }
 
-    const resetToken = jwt.sign({ id: user._id }, CLIENT_SECRET_KEY, { expiresIn: "1h" });
+    const resetToken = jwt.sign(tokenPayload(user, "reset"), CLIENT_SECRET_KEY, { expiresIn: "1h" });
     const resetUrl = `${FRONTEND_URL}/auth/reset-password?token=${resetToken}`;
 
 
@@ -234,7 +223,7 @@ const forgotPassword = async (req, res) => {
 
     res.status(200).json({
       success: true,
-      message: "Password reset instructions have been sent to your email.",
+      message: "If a user with that email exists, you will receive password reset instructions.",
     });
   } catch (error) {
     console.error("Error in forgotPassword:", error);
@@ -248,7 +237,7 @@ const forgotPassword = async (req, res) => {
 
 const resetPassword = async (req, res) => {
   const { token, newPassword } = req.body;
-  if (!token || !newPassword) {
+  if (typeof token !== "string" || typeof newPassword !== "string" || newPassword.length < 8 || newPassword.length > 72) {
       return res.status(400).json({
           success: false,
           message: "Token and new password are required.",
@@ -259,7 +248,7 @@ const resetPassword = async (req, res) => {
       const decoded = jwt.verify(token, CLIENT_SECRET_KEY);
       // Find the user using the ID from the token.
       const user = await User.findById(decoded.id);
-      if (!user) {
+      if (!user || decoded.purpose !== "reset" || decoded.version !== tokenVersion(user)) {
           return res.status(400).json({
               success: false,
               message: "Invalid token or user no longer exists.",

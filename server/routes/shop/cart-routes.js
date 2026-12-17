@@ -8,11 +8,12 @@ const {
 } = require("../../controllers/shop/cart-controller");
 
 const router = express.Router();
+const { requireOwner } = require("../../helpers/security");
 
-router.post("/add", addToCart);
-router.get("/get/:userId", fetchCartItems);
-router.put("/update-cart", updateCartItemQty);
-router.delete("/:userId/:productId", deleteCartItem);
-router.delete("/:userId/:productId/:colorId", deleteCartItem);
+router.post("/add", requireOwner, addToCart);
+router.get("/get/:userId", requireOwner, fetchCartItems);
+router.put("/update-cart", requireOwner, updateCartItemQty);
+router.delete("/:userId/:productId", requireOwner, deleteCartItem);
+router.delete("/:userId/:productId/:colorId", requireOwner, deleteCartItem);
 
 module.exports = router;
